@@ -54,6 +54,14 @@ public class CoreTest {
         assertArrayEquals(new int[]{-1, -1}, Raster.backTransform("manual-tumble", true));
         assertArrayEquals(new int[]{1, 1}, Raster.backTransform("normal", false));
     }
+    @Test public void pageRange() {
+        assertEquals(Arrays.asList(0, 1, 2), PageRange.parse("", 3));
+        assertEquals(Arrays.asList(0, 1, 2, 4), PageRange.parse("1-3, 5", 6));
+        assertEquals(Arrays.asList(0, 1, 4, 5), PageRange.parse("１〜２、５-", 6));
+        assertEquals(Arrays.asList(4, 0, 1), PageRange.parse("5,-2,1", 6));
+        for (String bad : new String[]{"0", "7", "3-2", "a", "1,,2", "1-9", "-", "9-"})
+            assertThrows(bad, IllegalArgumentException.class, () -> PageRange.parse(bad, 6));
+    }
     @Test public void media() {
         assertEquals(Media.A4, Media.match(595, 842));
         assertEquals(Media.A3, Media.match(1191, 842));

@@ -3,6 +3,8 @@ package jp.pdf2epson;
 import android.app.*;
 import android.content.*;
 import android.content.pm.PackageInstaller;
+import android.graphics.*;
+import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.*;
 import android.text.InputType;
@@ -16,15 +18,21 @@ import java.util.concurrent.*;
 public class MainActivity extends Activity {
     static final String INSTALL_STATUS = "jp.pdf2epson.INSTALL_STATUS";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService previewer = Executors.newSingleThreadExecutor(); // 印刷中でも表示できるよう分ける
     private final StringBuilder logText = new StringBuilder();
     private SharedPreferences prefs;
     private LinearLayout root;
     private TextView logView, fileView, status;
     private Spinner printer, media, sides, color, quality;
-    private EditText host, copies;
+    private EditText host, copies, range;
     private Button print, test;
-    private File pdf;
+    private volatile File pdf;
     private int current;
+    private volatile int page, pageCount;
+    private LinearLayout previewBox;
+    private ImageView preview;
+    private TextView pageView;
+    private Button prevPage, nextPage;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -43,6 +51,33 @@ public class MainActivity extends Activity {
         fileView = label("PDF: 未選択");
         button("PDF を選ぶ", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), 1));
+        previewBox = new LinearLayout(this);
+        previewBox.setOrientation(LinearLayout.VERTICAL);
+        previewBox.setVisibility(View.GONE);
+        root.addView(previewBox);
+        LinearLayout main = root;
+        root = previewBox;
+        preview = new ImageView(this);
+        preview.setAdjustViewBounds(true);
+        preview.setMaxHeight((int) (320 * getResources().getDisplayMetrics().density));
+        preview.setBackgroundColor(Color.LTGRAY);
+        preview.setPadding(2, 2, 2, 2);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(preview, lp);
+        LinearLayout nav = new LinearLayout(this);
+        nav.setGravity(Gravity.CENTER);
+        previewBox.addView(nav);
+        root = nav;
+        prevPage = button("◀", v -> showPage(page - 1));
+        prevPage.setContentDescription("前のページ");
+        pageView = label("");
+        nextPage = button("▶", v -> showPage(page + 1));
+        nextPage.setContentDescription("次のページ");
+        root = previewBox;
+        range = edit("印刷するページ", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        range.setHint("すべて (例: 1-3,5)");
+        root = main;
         printer = spinner("プリンタ", "プリンタ1 (5160FT)", "プリンタ2 (634T)");
         List<String> sizes = new ArrayList<>(); sizes.add("自動 (PDF と同じ)");
         for (Media m : Media.values()) sizes.add(m.name());
@@ -92,7 +127,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); handle(i); }
     @Override protected void onPause() { super.onPause(); save(); }
-    @Override protected void onDestroy() { worker.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { worker.shutdown(); previewer.shutdown(); super.onDestroy(); }
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rq == 1 && rs == RESULT_OK && d != null && d.getData() != null) open(d.getData());
     }
@@ -117,7 +152,38 @@ public class MainActivity extends Activity {
                 if (in == null) throw new IOException("PDF を開けません");
                 Updater.copy(in, out);
             }
-            runOnUiThread(() -> { if (pdf != null) pdf.delete(); pdf = f; fileView.setText("PDF: 読み込み済み (" + f.length() / 1024 + " KB)"); });
+            int count;
+            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+                 PdfRenderer r = new PdfRenderer(fd)) { count = r.getPageCount(); }
+            catch (Exception e) {
+                f.delete();
+                throw new IOException(e instanceof SecurityException ? "パスワード付きの PDF は開けません" : "PDF を読み取れません", e);
+            }
+            runOnUiThread(() -> { if (pdf != null) pdf.delete(); pdf = f; pageCount = count; range.setText(""); showPage(0); fileView.setText("PDF: 読み込み済み (" + f.length() / 1024 + " KB)"); });
+        });
+    }
+
+    private void showPage(int n) {
+        if (pdf == null || n < 0 || n >= pageCount) return;
+        page = n;
+        prevPage.setEnabled(n > 0);
+        nextPage.setEnabled(n < pageCount - 1);
+        pageView.setText((n + 1) + " / " + pageCount);
+        File f = pdf;
+        previewer.execute(() -> {
+            if (f != pdf || n != page) return; // すでに別のページへ移動した
+            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+                 PdfRenderer r = new PdfRenderer(fd); PdfRenderer.Page p = r.openPage(n)) {
+                float k = 1200f / Math.max(p.getWidth(), p.getHeight());
+                Bitmap b = Bitmap.createBitmap(Math.max(1, Math.round(p.getWidth() * k)), Math.max(1, Math.round(p.getHeight() * k)), Bitmap.Config.ARGB_8888);
+                b.eraseColor(Color.WHITE);
+                p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                String size = String.format(Locale.US, "%d / %d  (%.0f x %.0f mm)", n + 1, pageCount, p.getWidth() * 25.4 / 72, p.getHeight() * 25.4 / 72);
+                runOnUiThread(() -> {
+                    if (f != pdf || n != page) return;
+                    preview.setImageBitmap(b); pageView.setText(size); previewBox.setVisibility(View.VISIBLE);
+                });
+            } catch (Throwable e) { log("プレビュー失敗: " + e); runOnUiThread(() -> previewBox.setVisibility(View.VISIBLE)); }
         });
     }
 
@@ -126,7 +192,10 @@ public class MainActivity extends Activity {
         String h = hostText();
         if (h == null) return;
         if (!testPage && pdf == null) { toast("PDF を選んでください"); return; }
+        if (!testPage) try { PageRange.parse(range.getText().toString(), pageCount); }
+        catch (IllegalArgumentException e) { toast(e.getMessage()); return; }
         PrintJob j = new PrintJob();
+        j.range = range.getText().toString();
         j.host = h; j.pdf = testPage ? null : pdf; j.cacheDir = getCacheDir(); j.log = this::log;
         int m = media.getSelectedItemPosition();
         j.media = m == 0 ? null : Media.values()[m - 1];

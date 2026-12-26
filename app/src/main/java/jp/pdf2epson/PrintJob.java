@@ -12,7 +12,9 @@ final class PrintJob {
     String host; File pdf; /* null ならテストページ */ File cacheDir;
     Media media; /* null なら自動 */ boolean color = true, high; int copies = 1;
     String sides = "one-sided"; /* または two-sided-long-edge, two-sided-short-edge */
+    String range = ""; /* 空ならすべて */
     private String sheetBack = "normal";
+    private List<Integer> selected;
     Consumer<String> log;
 
     /** 接続確認ボタン用。証明書を登録し直し、つながらないときはポートごとの状態を記録する。 */
@@ -80,10 +82,12 @@ final class PrintJob {
         PdfRenderer renderer = null;
         try {
             if (fd != null) renderer = new PdfRenderer(fd);
-            int pages = renderer == null ? (duplex() ? 2 : 1) : renderer.getPageCount();
+            selected = PageRange.parse(renderer == null ? "" : range, renderer == null ? (duplex() ? 2 : 1) : renderer.getPageCount());
+            int pages = selected.size();
+            log.accept("印刷ページ数=" + pages);
             // 用紙ごとに連続ページをまとめる。JPEG は 1 ページ 1 ジョブ。
             List<Media> sizes = new ArrayList<>();
-            for (int i = 0; i < pages; i++) sizes.add(mediaFor(renderer, i));
+            for (int i = 0; i < pages; i++) sizes.add(mediaFor(renderer, selected.get(i)));
             List<String> supported = info.all("media-supported");
             for (Media m : new LinkedHashSet<>(sizes)) if (!supported.isEmpty() && !supported.contains(m.ipp))
                 throw new IOException("このプリンタは用紙 " + m + " に対応していません");
@@ -147,7 +151,7 @@ final class PrintJob {
             byte[] row = new byte[w * (color ? 3 : 1)];
             try {
                 for (int n = from; n < to; n++) {
-                    PdfRenderer.Page page = r == null ? null : r.openPage(n);
+                    PdfRenderer.Page page = r == null ? null : r.openPage(selected.get(n));
                     try {
                         Matrix base = matrix(page, dpi, w, h, m);
                         boolean tumble = sides.equals("two-sided-short-edge");
@@ -173,7 +177,7 @@ final class PrintJob {
                         }
                         if (raster != null) raster.endPage(); else bmp.compress(Bitmap.CompressFormat.JPEG, 95, out);
                     } finally { if (page != null) page.close(); }
-                    log.accept("画像化 " + (n + 1) + " ページ目 " + w + "x" + h + "px");
+                    log.accept("画像化 " + (selected.get(n) + 1) + " ページ目 " + w + "x" + h + "px");
                 }
             } finally { bmp.recycle(); }
         }
