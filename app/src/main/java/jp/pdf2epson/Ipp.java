@@ -6,6 +6,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.net.ssl.HttpsURLConnection;
 
 /** 必要最小限の IPP クライアント (RFC 8010/8011)。Android に依存しない。 */
 final class Ipp {
@@ -86,9 +88,18 @@ final class Ipp {
         return (b[o] & 255) << 24 | (b[o + 1] & 255) << 16 | (b[o + 2] & 255) << 8 | (b[o + 3] & 255);
     }
 
+    /** HTTP 426: プリンタが TLS を要求している。 */
+    static final class TlsRequired extends IOException {
+        TlsRequired() { super("プリンタが暗号化通信を要求しています (HTTP 426)"); }
+    }
+    /** TLS が必要と分かった接続先。 */
+    static final Set<String> tlsHosts = ConcurrentHashMap.newKeySet();
+    static PinnedTls tls = new PinnedTls(new ConcurrentHashMap<>());
+
     static Response send(String host, byte[] head, File doc) throws IOException {
         String h = host.contains(":") ? host : host + ":631";
-        HttpURLConnection c = (HttpURLConnection) new URL("http://" + h + "/ipp/print").openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL((tlsHosts.contains(host) ? "https://" : "http://") + h + "/ipp/print").openConnection();
+        if (c instanceof HttpsURLConnection) tls.apply((HttpsURLConnection) c, host);
         try {
             c.setConnectTimeout(8000);
             c.setReadTimeout(180000);
@@ -101,9 +112,10 @@ final class Ipp {
                 o.write(head);
                 if (doc != null) Files.copy(doc.toPath(), o);
             }
+            if (c.getResponseCode() == 426 && !tlsHosts.contains(host)) throw new TlsRequired();
             if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode() + " " + c.getResponseMessage());
             try (InputStream in = c.getInputStream()) { return parse(in); }
         } finally { c.disconnect(); }
     }
-    static String uri(String host) { return "ipp://" + host + "/ipp/print"; }
+    static String uri(String host) { return (tlsHosts.contains(host) ? "ipps://" : "ipp://") + host + "/ipp/print"; }
 }

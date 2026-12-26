@@ -14,7 +14,38 @@ final class PrintJob {
     double scaleX = 1, scaleY = 1;
     Consumer<String> log;
 
+    /** 接続確認ボタン用。証明書を登録し直し、つながらないときはポートごとの状態を記録する。 */
+    static void check(String host, Consumer<String> log) throws IOException {
+        log.accept("接続先 " + host);
+        String old = Ipp.tls.pin(host);
+        Ipp.tls.forget(host);
+        try {
+            query(host, log);
+            String now = Ipp.tls.pin(host);
+            if (old != null && now != null && !old.equals(now)) log.accept("注意: 証明書が前回から変わったので登録し直しました");
+        } catch (IOException e) {
+            String name = host.split(":")[0];
+            for (int port : new int[]{631, 80, 443, 9100, 515}) {
+                try (java.net.Socket s = new java.net.Socket()) {
+                    s.connect(new java.net.InetSocketAddress(name, port), 2000);
+                    log.accept("  ポート " + port + ": 接続可");
+                } catch (IOException x) {
+                    log.accept("  ポート " + port + ": " + x.getMessage() + (x.getCause() == null ? "" : " / " + x.getCause().getMessage()));
+                }
+            }
+            throw e;
+        }
+    }
+
     static Ipp.Response query(String host, Consumer<String> log) throws IOException {
+        try { return query1(host, log); }
+        catch (Ipp.TlsRequired e) {
+            log.accept(e.getMessage() + " -> TLS で再接続");
+            Ipp.tlsHosts.add(host);
+            return query1(host, log);
+        }
+    }
+    private static Ipp.Response query1(String host, Consumer<String> log) throws IOException {
         Ipp.Request q = new Ipp.Request(Ipp.GET_PRINTER, Ipp.uri(host));
         q.text(0x44, "requested-attributes", KEYS);
         Ipp.Response r = Ipp.send(host, q.finish(), null);

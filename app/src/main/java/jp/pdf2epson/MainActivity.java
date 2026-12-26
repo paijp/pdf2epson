@@ -29,6 +29,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        Ipp.tls = new PinnedTls(new PinStore(prefs));
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (16 * getResources().getDisplayMetrics().density);
@@ -41,7 +42,7 @@ public class MainActivity extends Activity {
         label("pdf2epson " + BuildConfig.VERSION_NAME);
         printer = spinner("プリンタ", "プリンタ1 (5160FT)", "プリンタ2 (634T)");
         host = edit("プリンタの IP アドレス", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        button("接続確認", v -> { save(); String h = hostText(); if (h != null) run("接続確認", () -> PrintJob.query(h, this::log)); });
+        button("接続確認", v -> { save(); String h = hostText(); if (h != null) run("接続確認", () -> PrintJob.check(h, this::log)); });
         fileView = label("PDF: 未選択");
         button("PDF を選ぶ", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), 1));
@@ -148,8 +149,14 @@ public class MainActivity extends Activity {
             busy(true);
             try { log("--- " + name); t.run(); log(name + ": 完了"); }
             catch (Throwable e) {
-                StringWriter s = new StringWriter(); e.printStackTrace(new PrintWriter(s));
-                log(name + ": 失敗\n" + s);
+                StringBuilder s = new StringBuilder(name + ": 失敗");
+                for (Throwable x = e; x != null; x = x.getCause()) {
+                    s.append("\n").append(x);
+                    StackTraceElement[] st = x.getStackTrace();
+                    for (int i = 0, n = 0; i < st.length && n < 6; i++)
+                        if (i < 2 || st[i].getClassName().startsWith("jp.pdf2epson")) { s.append("\n  at ").append(st[i]); n++; }
+                }
+                log(s.toString());
             } finally { busy(false); }
         });
     }
