@@ -3,5 +3,5 @@ Android から Epson プリンタへ PDF を原寸 (100%) で直接送る IPP �
 
 main への push で GitHub Actions がビルドし、Releases に APK を公開する。アプリは起動時に最新の Release を確認する。
 
-必要な Secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` (キーの別名は `pdf2epson`)。
-更新には毎回同じ署名鍵が必要。鍵はコミットせず、必ず控えを保管すること。
+署名には公開のデバッグ用鍵 `app/debug.keystore` を使う (Secrets は不要)。
+この鍵では誰でも同じ署名の APK を作れるため、APK はこのリポジトリの Releases からだけ入手すること。
