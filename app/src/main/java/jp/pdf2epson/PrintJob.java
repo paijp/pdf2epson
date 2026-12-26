@@ -11,7 +11,8 @@ import java.util.function.Consumer;
 final class PrintJob {
     String host; File pdf; /* null ならテストページ */ File cacheDir;
     Media media; /* null なら自動 */ boolean color = true, high; int copies = 1;
-    double scaleX = 1, scaleY = 1;
+    String sides = "one-sided"; /* または two-sided-long-edge, two-sided-short-edge */
+    private String sheetBack = "normal";
     Consumer<String> log;
 
     /** 接続確認ボタン用。証明書を登録し直し、つながらないときはポートごとの状態を記録する。 */
@@ -57,7 +58,7 @@ final class PrintJob {
     private static final String[] KEYS = {"printer-make-and-model", "printer-state", "printer-state-reasons",
         "document-format-supported", "media-supported", "media-ready", "print-scaling-supported", "print-color-mode-supported",
         "print-quality-supported", "printer-resolution-supported", "pwg-raster-document-resolution-supported",
-        "pwg-raster-document-type-supported", "urf-supported", "media-left-margin-supported", "media-top-margin-supported",
+        "pwg-raster-document-type-supported", "pwg-raster-document-sheet-back", "sides-supported", "urf-supported", "media-left-margin-supported", "media-top-margin-supported",
         "media-right-margin-supported", "media-bottom-margin-supported"};
 
     void run() throws Exception {
@@ -67,13 +68,19 @@ final class PrintJob {
             : formats.contains("image/urf") ? "image/urf" : formats.contains("image/jpeg") ? "image/jpeg" : null;
         if (fmt == null) throw new IOException("対応する送信形式がありません: " + formats);
         int dpi = pickDpi(info, fmt);
-        log.accept("形式=" + fmt + " 解像度=" + dpi + " 補正X=" + scaleX + " Y=" + scaleY);
+        log.accept("形式=" + fmt + " 解像度=" + dpi + " 面=" + sides);
+        if (duplex()) {
+            if (!info.all("sides-supported").contains(sides)) throw new IOException("このプリンタはこの両面印刷に対応していません");
+            if (fmt.equals("image/jpeg")) throw new IOException("このプリンタへの送信形式 (JPEG) では両面印刷できません");
+            sheetBack = sheetBack(info, fmt);
+            log.accept("裏面の向き=" + sheetBack);
+        }
 
         ParcelFileDescriptor fd = pdf == null ? null : ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY);
         PdfRenderer renderer = null;
         try {
             if (fd != null) renderer = new PdfRenderer(fd);
-            int pages = renderer == null ? 1 : renderer.getPageCount();
+            int pages = renderer == null ? (duplex() ? 2 : 1) : renderer.getPageCount();
             // 用紙ごとに連続ページをまとめる。JPEG は 1 ページ 1 ジョブ。
             List<Media> sizes = new ArrayList<>();
             for (int i = 0; i < pages; i++) sizes.add(mediaFor(renderer, i));
@@ -93,6 +100,16 @@ final class PrintJob {
         } finally {
             if (renderer != null) renderer.close(); else if (fd != null) fd.close();
         }
+    }
+
+    private boolean duplex() { return !sides.equals("one-sided"); }
+    private static String sheetBack(Ipp.Response info, String fmt) {
+        if (fmt.equals("image/pwg-raster")) {
+            String s = info.first("pwg-raster-document-sheet-back");
+            return s.isEmpty() ? "normal" : s;
+        }
+        List<String> urf = info.all("urf-supported");
+        return urf.contains("DM2") ? "flipped" : urf.contains("DM3") ? "rotated" : urf.contains("DM4") ? "manual-tumble" : "normal";
     }
 
     private int pickDpi(Ipp.Response info, String fmt) {
@@ -133,13 +150,16 @@ final class PrintJob {
                     PdfRenderer.Page page = r == null ? null : r.openPage(n);
                     try {
                         Matrix base = matrix(page, dpi, w, h, m);
-                        if (raster != null) raster.beginPage(w, h, dpi, to - from, m.ipp);
+                        boolean tumble = sides.equals("two-sided-short-edge");
+                        int[] flip = duplex() && (n - from) % 2 == 1 ? Raster.backTransform(sheetBack, tumble) : new int[]{1, 1};
+                        base.postScale(flip[0], flip[1], w / 2f, h / 2f);
+                        if (raster != null) raster.beginPage(w, h, dpi, to - from, m.ipp, duplex(), tumble, flip);
                         for (int y = 0; y < h; y += band) {
                             bmp.eraseColor(Color.WHITE);
                             Matrix mt = new Matrix(base);
                             mt.postTranslate(0, -y);
                             if (page != null) page.render(bmp, null, mt, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
-                            else drawTest(new Canvas(bmp), mt, m);
+                            else drawTest(new Canvas(bmp), mt, m, n);
                             if (raster == null) break;
                             for (int l = 0; l < Math.min(band, h - y); l++) {
                                 bmp.getPixels(px, 0, w, 0, l, w, 1);
@@ -159,19 +179,19 @@ final class PrintJob {
         }
     }
 
-    /** ポイント座標を用紙ピクセルへ。倍率は dpi/72 と補正値のみ。中央合わせ、横向きは 90 度回転。 */
+    /** ポイント座標を用紙ピクセルへ。倍率は dpi/72 のみ。中央合わせ、横向きは 90 度回転。 */
     private Matrix matrix(PdfRenderer.Page p, int dpi, int w, int h, Media m) {
         double pw = p == null ? m.w * 72 / 25.4 : p.getWidth(), ph = p == null ? m.h * 72 / 25.4 : p.getHeight();
         Matrix t = new Matrix();
         t.postTranslate((float) (-pw / 2), (float) (-ph / 2));
         if (pw > ph) t.postRotate(90);
-        t.postScale((float) (dpi / 72.0 * scaleX), (float) (dpi / 72.0 * scaleY));
+        t.postScale(dpi / 72f, dpi / 72f);
         t.postTranslate(w / 2f, h / 2f);
         return t;
     }
 
     /** 縦横 100mm (小さい用紙では 50mm) の線。 */
-    private void drawTest(Canvas c, Matrix t, Media m) {
+    private void drawTest(Canvas c, Matrix t, Media m, int page) {
         c.setMatrix(t);
         float mm = 72 / 25.4f, cx = (float) m.w / 2, cy = (float) m.h / 2;
         int len = m.w >= 140 ? 100 : 50;
@@ -185,7 +205,7 @@ final class PrintJob {
             c.drawLine(x0 * mm, (y0 + i) * mm, (x0 + 4) * mm, (y0 + i) * mm, p);
         }
         p.setTextSize(4 * mm);
-        c.drawText("X / Y = " + len + " mm  (" + m + ")", (x0 + 10) * mm, (y0 + 15) * mm, p);
+        c.drawText("X / Y = " + len + " mm  (" + m + (page == 0 ? ")" : ") BACK"), (x0 + 10) * mm, (y0 + 15) * mm, p);
     }
 
     private void submit(Ipp.Response info, String fmt, int dpi, File doc, Media m) throws Exception {
@@ -195,7 +215,7 @@ final class PrintJob {
         q.jobGroup();
         q.integer(0x21, "copies", copies);
         q.text(0x44, "media", m.ipp);
-        q.text(0x44, "sides", "one-sided");
+        q.text(0x44, "sides", sides);
         q.integer(0x23, "print-quality", high ? 5 : 4);
         q.text(0x44, "print-color-mode", color ? "color" : "monochrome");
         if (info.all("print-scaling-supported").contains("none")) q.text(0x44, "print-scaling", "none");

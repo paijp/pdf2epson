@@ -19,9 +19,9 @@ public class MainActivity extends Activity {
     private final StringBuilder logText = new StringBuilder();
     private SharedPreferences prefs;
     private LinearLayout root;
-    private TextView logView, fileView;
-    private Spinner printer, media, color, quality;
-    private EditText host, measuredX, measuredY, copies;
+    private TextView logView, fileView, status;
+    private Spinner printer, media, sides, color, quality;
+    private EditText host, copies;
     private Button print, test;
     private File pdf;
     private int current;
@@ -40,23 +40,30 @@ public class MainActivity extends Activity {
         setContentView(sv);
 
         label("pdf2epson " + BuildConfig.VERSION_NAME);
-        printer = spinner("プリンタ", "プリンタ1 (5160FT)", "プリンタ2 (634T)");
-        host = edit("プリンタの IP アドレス", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        button("接続確認", v -> { save(); String h = hostText(); if (h != null) run("接続確認", () -> PrintJob.check(h, this::log)); });
         fileView = label("PDF: 未選択");
         button("PDF を選ぶ", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), 1));
+        printer = spinner("プリンタ", "プリンタ1 (5160FT)", "プリンタ2 (634T)");
         List<String> sizes = new ArrayList<>(); sizes.add("自動 (PDF と同じ)");
         for (Media m : Media.values()) sizes.add(m.name());
         media = spinner("用紙", sizes.toArray(new String[0]));
+        sides = spinner("両面", "片面", "両面 (長辺とじ)", "両面 (短辺とじ)");
         color = spinner("色", "カラー", "モノクロ");
         quality = spinner("品質", "標準", "きれい");
         copies = edit("部数", InputType.TYPE_CLASS_NUMBER); copies.setText("1");
-        int dec = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
-        measuredX = edit("補正: 100mm の横線の実測値 (mm)", dec);
-        measuredY = edit("補正: 100mm の縦線の実測値 (mm)", dec);
         print = button("原寸で印刷", v -> start(false));
-        test = button("100mm テストページを印刷 (補正なし)", v -> start(true));
+        status = label("");
+
+        // 普段は使わない項目は畳んでおく
+        LinearLayout settings = new LinearLayout(this);
+        settings.setOrientation(LinearLayout.VERTICAL);
+        settings.setVisibility(View.GONE);
+        button("設定・診断", v -> settings.setVisibility(settings.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
+        root.addView(settings);
+        root = settings;
+        host = edit("選択中のプリンタの IP アドレス", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        button("接続確認", v -> { save(); String h = hostText(); if (h != null) run("接続確認", () -> PrintJob.check(h, this::log)); });
+        test = button("100mm テストページを印刷", v -> start(true));
         button("更新を確認", v -> checkUpdate(true));
         button("ログをコピー", v -> {
             ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("pdf2epson log", logText));
@@ -71,6 +78,7 @@ public class MainActivity extends Activity {
         current = prefs.getInt("printer", 0);
         printer.setSelection(current);
         load();
+        if (host.length() == 0) settings.setVisibility(View.VISIBLE);
         printer.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 if (pos == current) return;
@@ -125,11 +133,7 @@ public class MainActivity extends Activity {
         j.color = color.getSelectedItemPosition() == 0;
         j.high = quality.getSelectedItemPosition() == 1;
         j.copies = testPage ? 1 : (int) Math.max(1, Math.min(99, number(copies, 1)));
-        if (!testPage) {
-            double x = number(measuredX, 100), y = number(measuredY, 100);
-            if (x < 80 || x > 120 || y < 80 || y > 120) { toast("実測値は 80〜120 mm で入力してください"); return; }
-            j.scaleX = 100 / x; j.scaleY = 100 / y;
-        }
+        j.sides = new String[]{"one-sided", "two-sided-long-edge", "two-sided-short-edge"}[sides.getSelectedItemPosition()];
         run(testPage ? "テスト印刷" : "印刷", j::run);
     }
 
@@ -145,9 +149,10 @@ public class MainActivity extends Activity {
 
     private interface Task { void run() throws Exception; }
     private void run(String name, Task t) {
+        boolean show = !name.equals("更新確認"); // 更新確認の結果はログだけに出す
         worker.execute(() -> {
             busy(true);
-            try { log("--- " + name); t.run(); log(name + ": 完了"); }
+            try { log("--- " + name); if (show) status(name + "中..."); t.run(); log(name + ": 完了"); if (show) status(name + ": 完了"); }
             catch (Throwable e) {
                 StringBuilder s = new StringBuilder(name + ": 失敗");
                 for (Throwable x = e; x != null; x = x.getCause()) {
@@ -157,9 +162,11 @@ public class MainActivity extends Activity {
                         if (i < 2 || st[i].getClassName().startsWith("jp.pdf2epson")) { s.append("\n  at ").append(st[i]); n++; }
                 }
                 log(s.toString());
+                if (show) status(name + ": 失敗\n" + (e.getMessage() == null ? e : e.getMessage()));
             } finally { busy(false); }
         });
     }
+    private void status(String s) { runOnUiThread(() -> status.setText(s)); }
     private void busy(boolean b) { runOnUiThread(() -> { print.setEnabled(!b); test.setEnabled(!b); }); }
     private void log(String s) {
         String line = new SimpleDateFormat("HH:mm:ss ", Locale.US).format(new Date()) + s + "\n";
@@ -172,12 +179,9 @@ public class MainActivity extends Activity {
 
     private void load() {
         host.setText(prefs.getString("host" + current, ""));
-        measuredX.setText(prefs.getString("x" + current, "100"));
-        measuredY.setText(prefs.getString("y" + current, "100"));
     }
     private void save() {
-        prefs.edit().putInt("printer", current).putString("host" + current, host.getText().toString().trim())
-            .putString("x" + current, measuredX.getText().toString()).putString("y" + current, measuredY.getText().toString()).apply();
+        prefs.edit().putInt("printer", current).putString("host" + current, host.getText().toString().trim()).apply();
     }
     private String hostText() {
         String h = host.getText().toString().trim();

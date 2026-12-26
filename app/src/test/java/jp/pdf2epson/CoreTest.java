@@ -17,13 +17,18 @@ public class CoreTest {
         }
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         Raster r = new Raster(o, urf, color, 1);
-        r.beginPage(w, h, 360, 1, Media.A4.ipp);
+        r.beginPage(w, h, 360, 1, Media.A4.ipp, true, true, new int[]{-1, 1});
         for (byte[] row : rows) r.line(row);
         r.endPage();
         ByteBuffer b = ByteBuffer.wrap(o.toByteArray());
         int head = urf ? 12 : 4;
         assertEquals(w, b.getInt(head + (urf ? 12 : 372)));
         assertEquals(h, b.getInt(head + (urf ? 16 : 376)));
+        if (urf) assertEquals(2, b.get(head + 2));
+        else {
+            assertEquals(1, b.getInt(head + 272)); assertEquals(1, b.getInt(head + 368));
+            assertEquals(-1, b.getInt(head + 456)); assertEquals(1, b.getInt(head + 460));
+        }
         b.position(head + (urf ? 32 : 1796));
         for (int y = 0; y < h; ) {
             int rep = (b.get() & 255) + 1;
@@ -42,6 +47,13 @@ public class CoreTest {
     }
     @Test public void pwg() throws Exception { roundTrip(false, true); roundTrip(false, false); }
     @Test public void urf() throws Exception { roundTrip(true, true); roundTrip(true, false); }
+    @Test public void sheetBack() {
+        assertArrayEquals(new int[]{1, -1}, Raster.backTransform("flipped", false));
+        assertArrayEquals(new int[]{-1, -1}, Raster.backTransform("rotated", false));
+        assertArrayEquals(new int[]{1, 1}, Raster.backTransform("rotated", true));
+        assertArrayEquals(new int[]{-1, -1}, Raster.backTransform("manual-tumble", true));
+        assertArrayEquals(new int[]{1, 1}, Raster.backTransform("normal", false));
+    }
     @Test public void media() {
         assertEquals(Media.A4, Media.match(595, 842));
         assertEquals(Media.A3, Media.match(1191, 842));
